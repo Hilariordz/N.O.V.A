@@ -32,6 +32,8 @@ services:
     environment:
       - WEBUI_NAME=N.O.V.A.
       - OLLAMA_BASE_URL=http://nova-ollama:11434
+      - OPENAI_API_BASE_URLS=https://integrate.api.nvidia.com/v1
+      - OPENAI_API_KEYS=${NVIDIA_API_KEY}
     volumes:
       - webui_data:/app/backend/data
     ports:
