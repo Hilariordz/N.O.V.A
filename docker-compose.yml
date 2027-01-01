@@ -12,10 +12,9 @@ x-runtime: &runtime
       max-file: "3"
 
 services:
-  # Initializes fresh volumes and upgrades data created by older root containers.
   volume-permissions:
     <<: *runtime
-    image: busybox:1.38@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
+    image: busybox:1.38@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
     network_mode: none
     cap_add: [CHOWN, DAC_OVERRIDE]
     volumes:
@@ -45,7 +44,7 @@ services:
     volumes:
       - ollama_data:/var/lib/ollama/.ollama
     ports:
-      - "127.0.0.1:11434:11434"
+      - "127.0.0.1:${OLLAMA_PORT:-11434}:11434"
     environment:
       - HOME=/var/lib/ollama
       - OLLAMA_NO_CLOUD=1
@@ -53,7 +52,6 @@ services:
       - OLLAMA_MAX_LOADED_MODELS=2
     mem_limit: 6G
     healthcheck:
-      # ollama list consulta GET /api/tags con el cliente incluido en la imagen.
       test: ["CMD", "env", "OLLAMA_HOST=http://localhost:11434", "ollama", "list"]
       start_period: 20s
       interval: 10s
@@ -112,7 +110,7 @@ services:
       - WEBUI_SECRET_KEY_FILE=/app/backend/data/.webui_secret_key
       - WEBUI_AUTH=true
       - ENABLE_SIGNUP=false
-      - CORS_ALLOW_ORIGIN=http://localhost:3000;http://127.0.0.1:3000
+      - CORS_ALLOW_ORIGIN=http://localhost:${WEBUI_PORT:-3000};http://127.0.0.1:${WEBUI_PORT:-3000}
       - ENABLE_CODE_EXECUTION=false
       - ENABLE_CODE_INTERPRETER=false
       - ENABLE_LOCAL_WEB_FETCH=false
@@ -120,7 +118,7 @@ services:
     volumes:
       - webui_data:/app/backend/data
     ports:
-      - "127.0.0.1:3000:8080"
+      - "127.0.0.1:${WEBUI_PORT:-3000}:8080"
 
   nova-jenkins:
     <<: *runtime
@@ -135,7 +133,7 @@ services:
     container_name: nova-jenkins
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${JENKINS_PORT:-8080}:8080"
     volumes:
       - jenkins_data:/var/jenkins_home
     environment:
