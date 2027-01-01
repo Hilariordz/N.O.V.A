@@ -1,63 +1,159 @@
 name: nova
 
+x-runtime: &runtime
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 512
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
 services:
+  # Initializes fresh volumes and upgrades data created by older root containers.
+  volume-permissions:
+    <<: *runtime
+    image: busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+    network_mode: none
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    volumes:
+      - ollama_data:/data/ollama
+      - webui_data:/data/webui
+      - jenkins_data:/data/jenkins
+    command:
+      - sh
+      - -ec
+      - |
+        for dir in /data/ollama /data/webui /data/jenkins; do
+          find "$$dir" -xdev -user root -exec chown -h 1000:1000 '{}' +
+        done
+
   nova-ollama:
-    image: ollama/ollama:latest
+    <<: *runtime
+    image: ollama/ollama:latest@sha256:668c3d617fb5909328accbb74eb435e2fde5573a6b8227636c6d90fa0abf52b5
+    user: "1000:1000"
+    networks: [inference]
+    depends_on:
+      volume-permissions:
+        condition: service_completed_successfully
+    tmpfs:
+      - /tmp:size=512m,mode=1777
     container_name: nova-ollama
     restart: unless-stopped
     volumes:
-      - ollama_data:/root/.ollama
+      - ollama_data:/var/lib/ollama/.ollama
     ports:
-      - "11434:11434"
+      - "127.0.0.1:11434:11434"
     environment:
+      - HOME=/var/lib/ollama
+      - OLLAMA_NO_CLOUD=1
       - OLLAMA_KEEP_ALIVE=20m
       - OLLAMA_MAX_LOADED_MODELS=2
-    deploy:
-      resources:
-        limits:
-          memory: 6G
+    mem_limit: 6G
     healthcheck:
-      test: ["CMD", "ollama", "list"]
+      # ollama list consulta GET /api/tags con el cliente incluido en la imagen.
+      test: ["CMD", "env", "OLLAMA_HOST=http://localhost:11434", "ollama", "list"]
+      start_period: 20s
       interval: 10s
       timeout: 5s
       retries: 5
 
+  searxng:
+    <<: *runtime
+    image: searxng/searxng:latest@sha256:98cd9865379b7e9140baffe5f2f6682a707ace5360c1f8dc4b47ae94f3790fa8
+    mem_limit: 768m
+    user: "977:977"
+    networks: [search]
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec,nosuid,nodev
+      - /var/cache/searxng:size=64m,uid=977,gid=977,mode=0700
+    secrets: [searxng_secret]
+    entrypoint: ["/bin/sh", "-ec", 'export SEARXNG_SECRET="$$(cat /run/secrets/searxng_secret)"; exec /usr/local/searxng/entrypoint.sh']
+    restart: unless-stopped
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
   nova-webui:
-    image: ghcr.io/open-webui/open-webui:main
+    <<: *runtime
+    image: ghcr.io/open-webui/open-webui:main@sha256:f910de1a833329094ae470cf4dafadebd11dbc597e18a40023e6dc1ae551edd6
+    user: "1000:1000"
+    networks: [inference, search]
+    tmpfs:
+      - /tmp:size=512m,mode=1777,noexec,nosuid,nodev
+    secrets: [nvidia_api_key]
+    command: ["bash", "-ec", 'umask 077; export OPENAI_API_KEYS="$$(cat /run/secrets/nvidia_api_key)"; exec bash start.sh']
     container_name: nova-webui
     restart: unless-stopped
     depends_on:
       nova-ollama:
         condition: service_healthy
+      searxng:
+        condition: service_healthy
     environment:
+      - RAG_EMBEDDING_ENGINE=ollama
+      - RAG_EMBEDDING_MODEL=nomic-embed-text
+      - RAG_OLLAMA_BASE_URL=http://nova-ollama:11434
+      - ENABLE_WEB_SEARCH=true
+      - WEB_SEARCH_ENGINE=searxng
+      - SEARXNG_QUERY_URL=http://searxng:8080/search?q=<query>
       - WEBUI_NAME=N.O.V.A.
       - OLLAMA_BASE_URL=http://nova-ollama:11434
       - OPENAI_API_BASE_URLS=https://integrate.api.nvidia.com/v1
-      - OPENAI_API_KEYS=${NVIDIA_API_KEY}
+      - HOME=/app/backend/data
+      - STATIC_DIR=/tmp/webui-static
+      - WEBUI_SECRET_KEY_FILE=/app/backend/data/.webui_secret_key
+      - WEBUI_AUTH=true
+      - ENABLE_SIGNUP=false
+      - CORS_ALLOW_ORIGIN=http://localhost:3000;http://127.0.0.1:3000
+      - ENABLE_CODE_EXECUTION=false
+      - ENABLE_CODE_INTERPRETER=false
+      - ENABLE_LOCAL_WEB_FETCH=false
+      - BROWSER_SESSION_MAX_AGE=8h
     volumes:
       - webui_data:/app/backend/data
     ports:
-      - "3000:8080"
+      - "127.0.0.1:3000:8080"
 
   nova-jenkins:
-    image: jenkins/jenkins:lts-jdk17
+    <<: *runtime
+    build: ./jenkins
+    user: "1000:1000"
+    networks: [ci]
+    depends_on:
+      volume-permissions:
+        condition: service_completed_successfully
+    tmpfs:
+      - /tmp:size=256m,mode=1777,nosuid,nodev
     container_name: nova-jenkins
     restart: unless-stopped
-    user: root
     ports:
-      - "8080:8080"
-      - "50000:50000"
+      - "127.0.0.1:8080:8080"
     volumes:
       - jenkins_data:/var/jenkins_home
-      - /var/run/docker.sock:/var/run/docker.sock
     environment:
       - JAVA_OPTS=-Xms256m -Xmx768m -Djenkins.install.runSetupWizard=true
-    deploy:
-      resources:
-        limits:
-          memory: 1G
+    mem_limit: 1G
 
 volumes:
   ollama_data:
   webui_data:
   jenkins_data:
+
+networks:
+  inference: {}
+  search: {}
+  ci: {}
+
+secrets:
+  nvidia_api_key:
+    file: ./secrets/nvidia_api_key.txt
+  searxng_secret:
+    file: ./secrets/searxng_secret.txt

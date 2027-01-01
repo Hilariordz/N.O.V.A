@@ -1,0 +1,37 @@
+name: Revisar imágenes
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 6 * * 2'
+  push:
+    paths: ['docker-compose.yml', 'jenkins/Dockerfile', '.github/workflows/image-security.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Escanear imágenes y plugins incluidos en Jenkins
+        env:
+          SEARXNG_SECRET: ci-placeholder
+          NVIDIA_API_KEY: ''
+          GRYPE: anchore/grype:latest@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77
+        run: |
+          set -eu
+          docker compose --env-file .env.example config --quiet
+          docker compose build nova-jenkins
+          docker save nova-nova-jenkins -o "$RUNNER_TEMP/jenkins.tar"
+          images=$(docker compose config --format json | jq -r '.services[] | select(.build == null) | .image')
+          result=0
+          for image in $images; do
+            docker run --rm -v nova-grype-cache:/cache -e GRYPE_DB_CACHE_DIR=/cache "$GRYPE" "registry:$image" --fail-on high || result=1
+          done
+          docker run --rm -v nova-grype-cache:/cache -e GRYPE_DB_CACHE_DIR=/cache \
+            -v "$RUNNER_TEMP/jenkins.tar:/scan/jenkins.tar:ro" "$GRYPE" docker-archive:/scan/jenkins.tar --fail-on high || result=1
+          exit "$result"
